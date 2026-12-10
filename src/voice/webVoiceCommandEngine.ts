@@ -1,4 +1,4 @@
-import { createModel, type KaldiRecognizer, type Model } from 'vosk-browser';
+import type { KaldiRecognizer, Model } from 'vosk-browser';
 import { getLastWebAudioFeedbackMs } from '../control/webActionExecutor';
 import { VoiceProtectionMode } from '../model/gestureModels';
 import { AudioChunkFramer, PreVadGate, resampleTo16kHzMono } from './preVadGate';
@@ -167,6 +167,7 @@ export class WebVoiceCommandEngine {
         const blob = new Blob([toExactArrayBuffer(tarGzBytes)], { type: 'application/gzip' });
         const modelUrl = URL.createObjectURL(blob);
         try {
+          const { createModel } = await import('vosk-browser');
           const loadedModel = await createModel(modelUrl, -1);
           if (this.destroyed || gen !== this.startGen) {
             loadedModel.terminate();

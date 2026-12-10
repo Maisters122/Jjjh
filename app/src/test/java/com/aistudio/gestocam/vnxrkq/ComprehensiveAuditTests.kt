@@ -77,12 +77,7 @@ import org.robolectric.shadows.ShadowSystemClock
 class ComprehensiveAuditTests {
 
   @get:Rule val composeTestRule = createComposeRule()
-  @get:Rule
-  val globalTimeout: org.junit.rules.Timeout =
-    org.junit.rules.Timeout.builder()
-      .withTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
-      .withLookingForStuckThread(true)
-      .build()
+  @get:Rule val globalTimeout: MainThreadWatchdogRule = MainThreadWatchdogRule(90L)
 
   private fun createOwner(initialState: Lifecycle.State = Lifecycle.State.STARTED): LifecycleOwner =
     object : LifecycleOwner {
@@ -506,7 +501,7 @@ class ComprehensiveAuditTests {
     shadowOf(app).grantPermissions(Manifest.permission.CAMERA)
 
     val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-    shadowOf(pm).setIsInteractive(true)
+    shadowOf(pm).turnScreenOn(true)
     val km = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
     shadowOf(km).setKeyguardLocked(false)
 
@@ -556,7 +551,10 @@ class ComprehensiveAuditTests {
       tileController.get().onStartListening()
       shadowOf(Looper.getMainLooper()).idle()
     } finally {
-      tileController.destroy()
+      runCatching {
+        tileController.get().onStopListening()
+        tileController.get().onDestroy()
+      }
       DetectorCoordinator.shutdown(context)
       shadowOf(Looper.getMainLooper()).idle()
       HandModelManager.modelUrlsOverride = null

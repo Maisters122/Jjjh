@@ -44,8 +44,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Pause
@@ -271,7 +271,7 @@ internal fun BoxScope.DetectorSheetOverlays(
                   imageVector =
                     when (activeTab) {
                       GestoScreenTab.CONTROLS -> Icons.Rounded.Tune
-                      GestoScreenTab.GUIDE -> Icons.Rounded.MenuBook
+                      GestoScreenTab.GUIDE -> Icons.AutoMirrored.Rounded.MenuBook
                       GestoScreenTab.AUTH -> Icons.Rounded.VerifiedUser
                       GestoScreenTab.CAMERA -> Icons.Rounded.Videocam
                     },

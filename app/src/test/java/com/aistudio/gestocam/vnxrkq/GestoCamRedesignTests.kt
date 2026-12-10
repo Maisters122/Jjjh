@@ -45,12 +45,7 @@ class GestoCamRedesignTests {
 
   @get:Rule val composeTestRule = createComposeRule()
 
-  @get:Rule
-  val globalTimeout: org.junit.rules.Timeout =
-    org.junit.rules.Timeout.builder()
-      .withTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
-      .withLookingForStuckThread(true)
-      .build()
+  @get:Rule val globalTimeout: MainThreadWatchdogRule = MainThreadWatchdogRule(90L)
 
   private fun buildDeflatedTaskZipBytes(entryPath: String = "nested/hand_landmarks.tflite"): ByteArray {
     val payload = ByteArray(120_000)

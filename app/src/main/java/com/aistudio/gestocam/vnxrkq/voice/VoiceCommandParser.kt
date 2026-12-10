@@ -446,10 +446,10 @@ object VoiceCommandParser {
       }
     val meanConf =
       if (validWords.isNotEmpty()) {
-        val avg = validWords.map { it.confidence }.average().toFloat()
         val substantiveWords =
           validWords.filter { VoiceTextNormalizer.normalize(it.word) !in fillerConfTokens }
         val checkedWords = substantiveWords.ifEmpty { validWords }
+        val avg = checkedWords.map { it.confidence }.average().toFloat()
         val worst = checkedWords.minOf { it.confidence }
         val effectiveMinWordConf =
           if (!speakerBleedRisk && checkedWords.size >= 3 && avg >= NOISE_MULTIWORD_MIN_MEAN_CONF) {

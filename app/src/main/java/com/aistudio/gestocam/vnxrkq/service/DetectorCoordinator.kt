@@ -6,6 +6,7 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -298,7 +299,13 @@ object DetectorCoordinator {
         }
 
         override fun onTrimMemory(level: Int) {
-          if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+          val trimThreshold =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+              ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+            } else {
+              @Suppress("DEPRECATION") ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+            }
+          if (level >= trimThreshold) {
             analyzer?.trimMemory(releaseAllIdle = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
           }
         }

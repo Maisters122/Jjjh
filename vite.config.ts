@@ -41,11 +41,23 @@ export default defineConfig(() => {
       },
     },
     build: {
-      rollupOptions: {
+      // Lazy-loaded vosk-engine wraps vosk-browser's monolithic ~5.8 MB Emscripten WASM JS;
+      // initial entry and UI chunks remain well under 500 kB.
+      chunkSizeWarningLimit: 6000,
+      rolldownOptions: {
         output: {
           manualChunks(id: string) {
+            if (id.includes('vosk-browser')) {
+              return 'vosk-engine';
+            }
             if (id.includes('@mediapipe/tasks-vision')) {
               return 'mediapipe-vision';
+            }
+            if (id.includes('node_modules/motion')) {
+              return 'motion-vendor';
+            }
+            if (id.includes('node_modules/lucide-react')) {
+              return 'lucide-icons';
             }
             if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/')) {
               return 'react-vendor';

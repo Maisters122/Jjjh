@@ -1144,15 +1144,15 @@ export const VoiceCommandParser = {
     });
     let meanConf = 0.82;
     if (validWords.length > 0) {
-      let sum = 0;
-      for (const w of validWords) {
-        sum += w.confidence;
-      }
-      const avg = sum / validWords.length;
       const substantive = validWords.filter(
         (w) => !FILLER_CONF_TOKENS.has(VoiceTextNormalizer.normalize(w.word)),
       );
       const checked = substantive.length > 0 ? substantive : validWords;
+      let sum = 0;
+      for (const w of checked) {
+        sum += w.confidence;
+      }
+      const avg = sum / checked.length;
       let worst = Infinity;
       for (const w of checked) {
         if (w.confidence < worst) worst = w.confidence;

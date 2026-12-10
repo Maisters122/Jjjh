@@ -739,7 +739,10 @@ class GesturePreferencesRepository(private val context: Context) {
             holder.bgDesiredFastGen = nextGen
             nextGen
           }
-        holder.dataStore.edit { prefs -> prefs.clear() }
+        holder.dataStore.edit { prefs ->
+          prefs.clear()
+          prefs[Keys.SCHEMA_VERSION] = CURRENT_SCHEMA_VERSION
+        }
         syncFastMirror(PersistedAppStateSnapshot(), expectedGen = opGen)
       }
     }

@@ -31,5 +31,8 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "uuid": "^14.0.3"
   }
 }

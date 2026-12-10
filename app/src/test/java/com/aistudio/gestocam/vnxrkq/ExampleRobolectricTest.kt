@@ -52,11 +52,7 @@ import org.robolectric.annotation.Config
 class ExampleRobolectricTest {
 
   @get:org.junit.Rule
-  val globalTimeout: org.junit.rules.Timeout =
-    org.junit.rules.Timeout.builder()
-      .withTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
-      .withLookingForStuckThread(true)
-      .build()
+  val globalTimeout: MainThreadWatchdogRule = MainThreadWatchdogRule(90L)
 
   private fun writeMockTfliteTaskZip(dest: File, payloadByte: Byte, includeTfl3Header: Boolean = true) {
     ZipOutputStream(FileOutputStream(dest)).use { zos ->

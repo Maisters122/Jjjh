@@ -25,7 +25,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Videocam
@@ -148,7 +148,7 @@ internal fun FloatingLiquidGlassDock(
                 when (tab) {
                   GestoScreenTab.CAMERA -> Icons.Rounded.Videocam
                   GestoScreenTab.CONTROLS -> Icons.Rounded.Tune
-                  GestoScreenTab.GUIDE -> Icons.Rounded.MenuBook
+                  GestoScreenTab.GUIDE -> Icons.AutoMirrored.Rounded.MenuBook
                   GestoScreenTab.AUTH -> Icons.Rounded.VerifiedUser
                 }
               val dotColor: Color? =

@@ -73,12 +73,7 @@ class VoiceControlUnitTests {
 
   @get:Rule val composeTestRule = createComposeRule()
 
-  @get:Rule
-  val globalTimeout: org.junit.rules.Timeout =
-    org.junit.rules.Timeout.builder()
-      .withTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
-      .withLookingForStuckThread(true)
-      .build()
+  @get:Rule val globalTimeout: MainThreadWatchdogRule = MainThreadWatchdogRule(90L)
 
   @Test
   fun normalizerAndGrammarBuilderIncludeSystemAppCommandsAndUnk() {
@@ -973,7 +968,7 @@ class VoiceControlUnitTests {
   }
 
   private fun buildSyntheticVoiceZipBytes(mdlSizeBytes: Int = 120_000): ByteArray {
-    val mdlPayload = ByteArray(mdlSizeBytes) { idx -> ((idx * 31 + 17) and 0xFF).toByte() }
+    val mdlPayload = ByteArray(mdlSizeBytes).also { kotlin.random.Random(mdlSizeBytes).nextBytes(it) }
     val baos = ByteArrayOutputStream()
     ZipOutputStream(baos).use { zos ->
       val entries =
@@ -1115,7 +1110,8 @@ class VoiceControlUnitTests {
     val voiceBaseDir = File(context.applicationContext.filesDir, "voice_models").apply { mkdirs() }
     val validPart = File(voiceBaseDir, "${VoiceModelManager.MODEL_NAME}.zip.dl.part")
     val validPartMeta = File(voiceBaseDir, "${VoiceModelManager.MODEL_NAME}.zip.dl.part.meta")
-    validPart.writeBytes(ByteArray(4096))
+    val validPartSize = (validZip.size / 2).coerceIn(64, 4096)
+    validPart.writeBytes(ByteArray(validPartSize))
     validPartMeta.writeText("http://127.0.0.1:9999/voice.zip\n\"tag\"\n${validZip.size}\n")
     VoiceModelManager.refreshState(context)
     assertTrue("refreshState must keep valid .dl.part for resume", validPart.exists())
