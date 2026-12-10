@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.annotation.VisibleForTesting
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -12,7 +13,6 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
 import com.aistudio.gestocam.vnxrkq.model.AnalysisFpsMode
 import com.aistudio.gestocam.vnxrkq.model.CalibrationSettings
 import com.aistudio.gestocam.vnxrkq.model.DeviceAction
@@ -22,7 +22,10 @@ import com.aistudio.gestocam.vnxrkq.model.VoiceProtectionMode
 import com.aistudio.gestocam.vnxrkq.model.WandPointerMode
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -35,10 +38,36 @@ import kotlinx.coroutines.withContext
 private const val DATASTORE_FILE_NAME = "gestocam_preferences"
 private const val FAST_MIRROR_PREFS_NAME = "gestocam_prefs_fast_cache"
 
-private val Context.gestureDataStore: DataStore<Preferences> by preferencesDataStore(
-  name = DATASTORE_FILE_NAME,
-  corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
-)
+private class StoreHolder(dsFile: File) {
+  val dataStore: DataStore<Preferences> =
+    PreferenceDataStoreFactory.create(
+      corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+      scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+      produceFile = {
+        dsFile.parentFile?.mkdirs()
+        dsFile
+      },
+    )
+  val dataStoreWriteMutex = Mutex()
+  val mirrorLock = Any()
+  var mirrorGeneration = 0L
+  var resetFloorGen = 0L
+  var calibFastGen = 0L
+  var wandModeFastGen = 0L
+  var wifiOnlyFastGen = 0L
+  var voiceEnabledFastGen = 0L
+  var voiceModeFastGen = 0L
+  var userStoppedFastGen = 0L
+  var bgDesiredFastGen = 0L
+
+  var calibAppliedGen = 0L
+  var wandModeAppliedGen = 0L
+  var wifiOnlyAppliedGen = 0L
+  var voiceEnabledAppliedGen = 0L
+  var voiceModeAppliedGen = 0L
+  var userStoppedAppliedGen = 0L
+  var bgDesiredAppliedGen = 0L
+}
 
 data class PersistedAppStateSnapshot(
   val calibration: CalibrationSettings = CalibrationSettings.minimalistDefaults(),
@@ -91,7 +120,15 @@ class GesturePreferencesRepository(private val context: Context) {
 
   companion object {
     const val CURRENT_SCHEMA_VERSION = 2
-    private val dataStoreWriteMutex = Mutex()
+    private val storeHolders = ConcurrentHashMap<String, StoreHolder>()
+
+    private fun resolveDataStoreFile(appContext: Context): File =
+      File(appContext.filesDir, "datastore/$DATASTORE_FILE_NAME.preferences_pb")
+
+    private fun getOrCreateStoreHolder(dsFile: File): StoreHolder {
+      val key = runCatching { dsFile.canonicalPath }.getOrElse { dsFile.absolutePath }
+      return storeHolders.computeIfAbsent(key) { StoreHolder(dsFile) }
+    }
 
     fun defaultActionFor(gesture: GestureType): DeviceAction =
       when (gesture) {
@@ -116,44 +153,29 @@ class GesturePreferencesRepository(private val context: Context) {
       }
   }
 
-  private val mirrorLock = Any()
-  private var mirrorGeneration = 0L
-  private var resetFloorGen = 0L
-  private var calibFastGen = 0L
-  private var wandModeFastGen = 0L
-  private var wifiOnlyFastGen = 0L
-  private var voiceEnabledFastGen = 0L
-  private var voiceModeFastGen = 0L
-  private var userStoppedFastGen = 0L
-  private var bgDesiredFastGen = 0L
-
-  private var calibAppliedGen = 0L
-  private var wandModeAppliedGen = 0L
-  private var wifiOnlyAppliedGen = 0L
-  private var voiceEnabledAppliedGen = 0L
-  private var voiceModeAppliedGen = 0L
-  private var userStoppedAppliedGen = 0L
-  private var bgDesiredAppliedGen = 0L
+  private val appContext: Context = context.applicationContext ?: context
+  private val dsFile: File = resolveDataStoreFile(appContext)
+  private val holder: StoreHolder = getOrCreateStoreHolder(dsFile)
 
   private val fastMirror: SharedPreferences
-    get() = context.applicationContext.getSharedPreferences(FAST_MIRROR_PREFS_NAME, Context.MODE_PRIVATE)
+    get() = appContext.getSharedPreferences(FAST_MIRROR_PREFS_NAME, Context.MODE_PRIVATE)
 
   val calibrationFlow: Flow<CalibrationSettings> =
-    context.gestureDataStore.data
+    holder.dataStore.data
       .catch { e ->
         if (e is IOException) emit(emptyPreferences()) else throw e
       }
       .map { prefs -> readCalibration(prefs) }
 
   val userStoppedDetectorFlow: Flow<Boolean> =
-    context.gestureDataStore.data
+    holder.dataStore.data
       .catch { e ->
         if (e is IOException) emit(emptyPreferences()) else throw e
       }
       .map { prefs -> prefs[Keys.USER_STOPPED_DETECTOR] ?: false }
 
   val backgroundServiceDesiredFlow: Flow<Boolean> =
-    context.gestureDataStore.data
+    holder.dataStore.data
       .catch { e ->
         if (e is IOException) emit(emptyPreferences()) else throw e
       }
@@ -161,7 +183,7 @@ class GesturePreferencesRepository(private val context: Context) {
 
   val mappingsFlow: Flow<List<GestureMappingConfig>> = flowOf(minimalistMappings())
 
-  fun nextWriteTicket(): Long = synchronized(mirrorLock) { ++mirrorGeneration }
+  fun nextWriteTicket(): Long = synchronized(holder.mirrorLock) { ++holder.mirrorGeneration }
 
   /**
    * Reads synchronously available startup flags when either the fast mirror is populated or no
@@ -170,7 +192,7 @@ class GesturePreferencesRepository(private val context: Context) {
    */
   fun readSyncStartupSnapshotOrNull(): PersistedAppStateSnapshot? {
     val defaults = CalibrationSettings.minimalistDefaults()
-    synchronized(mirrorLock) {
+    synchronized(holder.mirrorLock) {
       val mirror = fastMirror
       val isVersionMatchedSeed =
         mirror.getBoolean(MirrorKeys.SEEDED, false) &&
@@ -216,7 +238,6 @@ class GesturePreferencesRepository(private val context: Context) {
         )
       }
 
-      val dsFile = File(context.applicationContext.filesDir, "datastore/$DATASTORE_FILE_NAME.preferences_pb")
       if (!dsFile.exists()) {
         val wandMode =
           mirror.getString(MirrorKeys.WAND_POINTER_MODE, defaults.wandPointerMode.name)?.let {
@@ -253,10 +274,10 @@ class GesturePreferencesRepository(private val context: Context) {
 
   suspend fun migrateIfNeeded() {
     withContext(Dispatchers.IO) {
-      dataStoreWriteMutex.withLock {
-        val opGen = synchronized(mirrorLock) { mirrorGeneration }
+      holder.dataStoreWriteMutex.withLock {
+        val opGen = synchronized(holder.mirrorLock) { holder.mirrorGeneration }
         val updatedPrefs =
-          context.gestureDataStore.edit { prefs ->
+          holder.dataStore.edit { prefs ->
             val storedVersion = prefs[Keys.SCHEMA_VERSION] ?: 0
             if (storedVersion < CURRENT_SCHEMA_VERSION) {
               val sanitized = readCalibration(prefs)
@@ -272,10 +293,10 @@ class GesturePreferencesRepository(private val context: Context) {
   suspend fun readInitialSnapshot(): PersistedAppStateSnapshot =
     withContext(Dispatchers.IO) {
       migrateIfNeeded()
-      dataStoreWriteMutex.withLock {
-        val opGen = synchronized(mirrorLock) { mirrorGeneration }
+      holder.dataStoreWriteMutex.withLock {
+        val opGen = synchronized(holder.mirrorLock) { holder.mirrorGeneration }
         val prefs =
-          context.gestureDataStore.data
+          holder.dataStore.data
             .catch { e ->
               if (e is IOException) emit(emptyPreferences()) else throw e
             }
@@ -288,17 +309,17 @@ class GesturePreferencesRepository(private val context: Context) {
 
   fun syncFastMirror(
     snapshot: PersistedAppStateSnapshot,
-    expectedGen: Long = synchronized(mirrorLock) { mirrorGeneration },
+    expectedGen: Long = synchronized(holder.mirrorLock) { holder.mirrorGeneration },
   ) {
     val cal = sanitizeCalibration(snapshot.calibration)
-    synchronized(mirrorLock) {
+    synchronized(holder.mirrorLock) {
       val editor =
         fastMirror
           .edit()
           .putBoolean(MirrorKeys.SEEDED, true)
           .putInt(MirrorKeys.SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)
 
-      if (calibFastGen <= expectedGen) {
+      if (holder.calibFastGen <= expectedGen) {
         editor
           .putFloat(MirrorKeys.SENSITIVITY, cal.sensitivity)
           .putInt(MirrorKeys.COOLDOWN_MS, cal.cooldownMs)
@@ -311,22 +332,22 @@ class GesturePreferencesRepository(private val context: Context) {
           .putBoolean(MirrorKeys.ADAPTIVE_LOW_LIGHT, cal.adaptiveLowLightEnabled)
           .putBoolean(MirrorKeys.ENABLE_BIMANUAL_GESTURES, cal.enableBimanualGestures)
       }
-      if (wandModeFastGen <= expectedGen) {
+      if (holder.wandModeFastGen <= expectedGen) {
         editor.putString(MirrorKeys.WAND_POINTER_MODE, cal.wandPointerMode.name)
       }
-      if (wifiOnlyFastGen <= expectedGen) {
+      if (holder.wifiOnlyFastGen <= expectedGen) {
         editor.putBoolean(MirrorKeys.WIFI_ONLY_MODEL_DOWNLOAD, cal.wifiOnlyModelDownload)
       }
-      if (voiceEnabledFastGen <= expectedGen) {
+      if (holder.voiceEnabledFastGen <= expectedGen) {
         editor.putBoolean(MirrorKeys.ENABLE_VOICE_CONTROL, cal.enableVoiceControl)
       }
-      if (voiceModeFastGen <= expectedGen) {
+      if (holder.voiceModeFastGen <= expectedGen) {
         editor.putString(MirrorKeys.VOICE_PROTECTION_MODE, cal.voiceProtectionMode.name)
       }
-      if (userStoppedFastGen <= expectedGen) {
+      if (holder.userStoppedFastGen <= expectedGen) {
         editor.putBoolean(MirrorKeys.USER_STOPPED_DETECTOR, snapshot.userStoppedDetector)
       }
-      if (bgDesiredFastGen <= expectedGen) {
+      if (holder.bgDesiredFastGen <= expectedGen) {
         editor.putBoolean(MirrorKeys.BACKGROUND_SERVICE_DESIRED, snapshot.backgroundServiceDesired)
       }
       editor.apply()
@@ -334,9 +355,9 @@ class GesturePreferencesRepository(private val context: Context) {
   }
 
   fun cacheWandPointerModeFast(mode: WandPointerMode): Long =
-    synchronized(mirrorLock) {
-      val nextGen = ++mirrorGeneration
-      wandModeFastGen = nextGen
+    synchronized(holder.mirrorLock) {
+      val nextGen = ++holder.mirrorGeneration
+      holder.wandModeFastGen = nextGen
       fastMirror
         .edit()
         .putString(MirrorKeys.WAND_POINTER_MODE, mode.name)
@@ -345,9 +366,9 @@ class GesturePreferencesRepository(private val context: Context) {
     }
 
   fun cacheWifiOnlyModelDownloadFast(enabled: Boolean): Long =
-    synchronized(mirrorLock) {
-      val nextGen = ++mirrorGeneration
-      wifiOnlyFastGen = nextGen
+    synchronized(holder.mirrorLock) {
+      val nextGen = ++holder.mirrorGeneration
+      holder.wifiOnlyFastGen = nextGen
       fastMirror
         .edit()
         .putBoolean(MirrorKeys.WIFI_ONLY_MODEL_DOWNLOAD, enabled)
@@ -356,9 +377,9 @@ class GesturePreferencesRepository(private val context: Context) {
     }
 
   fun cacheVoiceControlEnabledFast(enabled: Boolean): Long =
-    synchronized(mirrorLock) {
-      val nextGen = ++mirrorGeneration
-      voiceEnabledFastGen = nextGen
+    synchronized(holder.mirrorLock) {
+      val nextGen = ++holder.mirrorGeneration
+      holder.voiceEnabledFastGen = nextGen
       fastMirror
         .edit()
         .putBoolean(MirrorKeys.ENABLE_VOICE_CONTROL, enabled)
@@ -367,9 +388,9 @@ class GesturePreferencesRepository(private val context: Context) {
     }
 
   fun cacheVoiceProtectionModeFast(mode: VoiceProtectionMode): Long =
-    synchronized(mirrorLock) {
-      val nextGen = ++mirrorGeneration
-      voiceModeFastGen = nextGen
+    synchronized(holder.mirrorLock) {
+      val nextGen = ++holder.mirrorGeneration
+      holder.voiceModeFastGen = nextGen
       fastMirror
         .edit()
         .putString(MirrorKeys.VOICE_PROTECTION_MODE, mode.name)
@@ -378,9 +399,9 @@ class GesturePreferencesRepository(private val context: Context) {
     }
 
   fun cacheUserStoppedDetectorFast(stopped: Boolean): Long =
-    synchronized(mirrorLock) {
-      val nextGen = ++mirrorGeneration
-      userStoppedFastGen = nextGen
+    synchronized(holder.mirrorLock) {
+      val nextGen = ++holder.mirrorGeneration
+      holder.userStoppedFastGen = nextGen
       fastMirror
         .edit()
         .putBoolean(MirrorKeys.USER_STOPPED_DETECTOR, stopped)
@@ -389,9 +410,9 @@ class GesturePreferencesRepository(private val context: Context) {
     }
 
   fun cacheBackgroundServiceDesiredFast(desired: Boolean): Long =
-    synchronized(mirrorLock) {
-      val nextGen = ++mirrorGeneration
-      bgDesiredFastGen = nextGen
+    synchronized(holder.mirrorLock) {
+      val nextGen = ++holder.mirrorGeneration
+      holder.bgDesiredFastGen = nextGen
       fastMirror
         .edit()
         .putBoolean(MirrorKeys.BACKGROUND_SERVICE_DESIRED, desired)
@@ -400,7 +421,8 @@ class GesturePreferencesRepository(private val context: Context) {
     }
 
   @VisibleForTesting
-  internal fun currentMirrorGenerationForTest(): Long = synchronized(mirrorLock) { mirrorGeneration }
+  internal fun currentMirrorGenerationForTest(): Long =
+    synchronized(holder.mirrorLock) { holder.mirrorGeneration }
 
   @VisibleForTesting
   internal fun syncFastMirrorIfUnchangedForTest(
@@ -412,7 +434,7 @@ class GesturePreferencesRepository(private val context: Context) {
 
   @VisibleForTesting
   internal fun setMirrorSchemaVersionForTest(version: Int) {
-    synchronized(mirrorLock) {
+    synchronized(holder.mirrorLock) {
       fastMirror.edit().putInt(MirrorKeys.SCHEMA_VERSION, version).apply()
     }
   }
@@ -422,21 +444,25 @@ class GesturePreferencesRepository(private val context: Context) {
     transform: (CalibrationSettings) -> CalibrationSettings,
   ): Boolean {
     return withContext(Dispatchers.IO) {
-      dataStoreWriteMutex.withLock {
+      holder.dataStoreWriteMutex.withLock {
         val accepted =
-          synchronized(mirrorLock) {
-            if (ticket < calibAppliedGen || ticket < calibFastGen || ticket < resetFloorGen) {
+          synchronized(holder.mirrorLock) {
+            if (
+              ticket < holder.calibAppliedGen ||
+                ticket < holder.calibFastGen ||
+                ticket < holder.resetFloorGen
+            ) {
               false
             } else {
-              calibAppliedGen = ticket
-              calibFastGen = maxOf(calibFastGen, ticket)
+              holder.calibAppliedGen = ticket
+              holder.calibFastGen = maxOf(holder.calibFastGen, ticket)
               true
             }
           }
         if (!accepted) return@withLock false
-        val opGen = synchronized(mirrorLock) { mirrorGeneration }
+        val opGen = synchronized(holder.mirrorLock) { holder.mirrorGeneration }
         val updatedPrefs =
-          context.gestureDataStore.edit { prefs ->
+          holder.dataStore.edit { prefs ->
             val current = readCalibration(prefs)
             val next = sanitizeCalibration(transform(current))
             prefs[Keys.SCHEMA_VERSION] = CURRENT_SCHEMA_VERSION
@@ -453,21 +479,25 @@ class GesturePreferencesRepository(private val context: Context) {
     ticket: Long = nextWriteTicket(),
   ): Boolean {
     return withContext(Dispatchers.IO) {
-      dataStoreWriteMutex.withLock {
+      holder.dataStoreWriteMutex.withLock {
         val accepted =
-          synchronized(mirrorLock) {
-            if (ticket < wandModeAppliedGen || ticket < wandModeFastGen || ticket < resetFloorGen) {
+          synchronized(holder.mirrorLock) {
+            if (
+              ticket < holder.wandModeAppliedGen ||
+                ticket < holder.wandModeFastGen ||
+                ticket < holder.resetFloorGen
+            ) {
               false
             } else {
-              wandModeAppliedGen = ticket
-              wandModeFastGen = maxOf(wandModeFastGen, ticket)
+              holder.wandModeAppliedGen = ticket
+              holder.wandModeFastGen = maxOf(holder.wandModeFastGen, ticket)
               true
             }
           }
         if (!accepted) return@withLock false
-        val opGen = synchronized(mirrorLock) { mirrorGeneration }
+        val opGen = synchronized(holder.mirrorLock) { holder.mirrorGeneration }
         val updatedPrefs =
-          context.gestureDataStore.edit { prefs ->
+          holder.dataStore.edit { prefs ->
             prefs[Keys.SCHEMA_VERSION] = CURRENT_SCHEMA_VERSION
             prefs[Keys.WAND_POINTER_MODE] = mode.name
           }
@@ -482,21 +512,25 @@ class GesturePreferencesRepository(private val context: Context) {
     ticket: Long = nextWriteTicket(),
   ): Boolean {
     return withContext(Dispatchers.IO) {
-      dataStoreWriteMutex.withLock {
+      holder.dataStoreWriteMutex.withLock {
         val accepted =
-          synchronized(mirrorLock) {
-            if (ticket < wifiOnlyAppliedGen || ticket < wifiOnlyFastGen || ticket < resetFloorGen) {
+          synchronized(holder.mirrorLock) {
+            if (
+              ticket < holder.wifiOnlyAppliedGen ||
+                ticket < holder.wifiOnlyFastGen ||
+                ticket < holder.resetFloorGen
+            ) {
               false
             } else {
-              wifiOnlyAppliedGen = ticket
-              wifiOnlyFastGen = maxOf(wifiOnlyFastGen, ticket)
+              holder.wifiOnlyAppliedGen = ticket
+              holder.wifiOnlyFastGen = maxOf(holder.wifiOnlyFastGen, ticket)
               true
             }
           }
         if (!accepted) return@withLock false
-        val opGen = synchronized(mirrorLock) { mirrorGeneration }
+        val opGen = synchronized(holder.mirrorLock) { holder.mirrorGeneration }
         val updatedPrefs =
-          context.gestureDataStore.edit { prefs ->
+          holder.dataStore.edit { prefs ->
             prefs[Keys.SCHEMA_VERSION] = CURRENT_SCHEMA_VERSION
             prefs[Keys.WIFI_ONLY_MODEL_DOWNLOAD] = enabled
           }
@@ -511,25 +545,25 @@ class GesturePreferencesRepository(private val context: Context) {
     ticket: Long = nextWriteTicket(),
   ): Boolean {
     return withContext(Dispatchers.IO) {
-      dataStoreWriteMutex.withLock {
+      holder.dataStoreWriteMutex.withLock {
         val accepted =
-          synchronized(mirrorLock) {
+          synchronized(holder.mirrorLock) {
             if (
-              ticket < voiceEnabledAppliedGen ||
-                ticket < voiceEnabledFastGen ||
-                ticket < resetFloorGen
+              ticket < holder.voiceEnabledAppliedGen ||
+                ticket < holder.voiceEnabledFastGen ||
+                ticket < holder.resetFloorGen
             ) {
               false
             } else {
-              voiceEnabledAppliedGen = ticket
-              voiceEnabledFastGen = maxOf(voiceEnabledFastGen, ticket)
+              holder.voiceEnabledAppliedGen = ticket
+              holder.voiceEnabledFastGen = maxOf(holder.voiceEnabledFastGen, ticket)
               true
             }
           }
         if (!accepted) return@withLock false
-        val opGen = synchronized(mirrorLock) { mirrorGeneration }
+        val opGen = synchronized(holder.mirrorLock) { holder.mirrorGeneration }
         val updatedPrefs =
-          context.gestureDataStore.edit { prefs ->
+          holder.dataStore.edit { prefs ->
             prefs[Keys.SCHEMA_VERSION] = CURRENT_SCHEMA_VERSION
             prefs[Keys.ENABLE_VOICE_CONTROL] = enabled
           }
@@ -544,21 +578,25 @@ class GesturePreferencesRepository(private val context: Context) {
     ticket: Long = nextWriteTicket(),
   ): Boolean {
     return withContext(Dispatchers.IO) {
-      dataStoreWriteMutex.withLock {
+      holder.dataStoreWriteMutex.withLock {
         val accepted =
-          synchronized(mirrorLock) {
-            if (ticket < voiceModeAppliedGen || ticket < voiceModeFastGen || ticket < resetFloorGen) {
+          synchronized(holder.mirrorLock) {
+            if (
+              ticket < holder.voiceModeAppliedGen ||
+                ticket < holder.voiceModeFastGen ||
+                ticket < holder.resetFloorGen
+            ) {
               false
             } else {
-              voiceModeAppliedGen = ticket
-              voiceModeFastGen = maxOf(voiceModeFastGen, ticket)
+              holder.voiceModeAppliedGen = ticket
+              holder.voiceModeFastGen = maxOf(holder.voiceModeFastGen, ticket)
               true
             }
           }
         if (!accepted) return@withLock false
-        val opGen = synchronized(mirrorLock) { mirrorGeneration }
+        val opGen = synchronized(holder.mirrorLock) { holder.mirrorGeneration }
         val updatedPrefs =
-          context.gestureDataStore.edit { prefs ->
+          holder.dataStore.edit { prefs ->
             prefs[Keys.SCHEMA_VERSION] = CURRENT_SCHEMA_VERSION
             prefs[Keys.VOICE_PROTECTION_MODE] = mode.name
           }
@@ -574,9 +612,9 @@ class GesturePreferencesRepository(private val context: Context) {
   ): Boolean {
     val resolvedTicket =
       if (ticket != null) {
-        synchronized(mirrorLock) {
-          if (ticket >= userStoppedFastGen && ticket >= resetFloorGen) {
-            userStoppedFastGen = ticket
+        synchronized(holder.mirrorLock) {
+          if (ticket >= holder.userStoppedFastGen && ticket >= holder.resetFloorGen) {
+            holder.userStoppedFastGen = ticket
             fastMirror
               .edit()
               .putBoolean(MirrorKeys.USER_STOPPED_DETECTOR, stopped)
@@ -585,9 +623,9 @@ class GesturePreferencesRepository(private val context: Context) {
           ticket
         }
       } else {
-        synchronized(mirrorLock) {
-          val nextGen = ++mirrorGeneration
-          userStoppedFastGen = nextGen
+        synchronized(holder.mirrorLock) {
+          val nextGen = ++holder.mirrorGeneration
+          holder.userStoppedFastGen = nextGen
           fastMirror
             .edit()
             .putBoolean(MirrorKeys.USER_STOPPED_DETECTOR, stopped)
@@ -596,24 +634,24 @@ class GesturePreferencesRepository(private val context: Context) {
         }
       }
     return withContext(Dispatchers.IO) {
-      dataStoreWriteMutex.withLock {
+      holder.dataStoreWriteMutex.withLock {
         val accepted =
-          synchronized(mirrorLock) {
+          synchronized(holder.mirrorLock) {
             if (
-              resolvedTicket < userStoppedAppliedGen ||
-                resolvedTicket < userStoppedFastGen ||
-                resolvedTicket < resetFloorGen
+              resolvedTicket < holder.userStoppedAppliedGen ||
+                resolvedTicket < holder.userStoppedFastGen ||
+                resolvedTicket < holder.resetFloorGen
             ) {
               false
             } else {
-              userStoppedAppliedGen = resolvedTicket
+              holder.userStoppedAppliedGen = resolvedTicket
               true
             }
           }
         if (!accepted) return@withLock false
-        val opGen = synchronized(mirrorLock) { mirrorGeneration }
+        val opGen = synchronized(holder.mirrorLock) { holder.mirrorGeneration }
         val updatedPrefs =
-          context.gestureDataStore.edit { prefs ->
+          holder.dataStore.edit { prefs ->
             prefs[Keys.SCHEMA_VERSION] = CURRENT_SCHEMA_VERSION
             prefs[Keys.USER_STOPPED_DETECTOR] = stopped
           }
@@ -629,9 +667,9 @@ class GesturePreferencesRepository(private val context: Context) {
   ): Boolean {
     val resolvedTicket =
       if (ticket != null) {
-        synchronized(mirrorLock) {
-          if (ticket >= bgDesiredFastGen && ticket >= resetFloorGen) {
-            bgDesiredFastGen = ticket
+        synchronized(holder.mirrorLock) {
+          if (ticket >= holder.bgDesiredFastGen && ticket >= holder.resetFloorGen) {
+            holder.bgDesiredFastGen = ticket
             fastMirror
               .edit()
               .putBoolean(MirrorKeys.BACKGROUND_SERVICE_DESIRED, desired)
@@ -640,9 +678,9 @@ class GesturePreferencesRepository(private val context: Context) {
           ticket
         }
       } else {
-        synchronized(mirrorLock) {
-          val nextGen = ++mirrorGeneration
-          bgDesiredFastGen = nextGen
+        synchronized(holder.mirrorLock) {
+          val nextGen = ++holder.mirrorGeneration
+          holder.bgDesiredFastGen = nextGen
           fastMirror
             .edit()
             .putBoolean(MirrorKeys.BACKGROUND_SERVICE_DESIRED, desired)
@@ -651,24 +689,24 @@ class GesturePreferencesRepository(private val context: Context) {
         }
       }
     return withContext(Dispatchers.IO) {
-      dataStoreWriteMutex.withLock {
+      holder.dataStoreWriteMutex.withLock {
         val accepted =
-          synchronized(mirrorLock) {
+          synchronized(holder.mirrorLock) {
             if (
-              resolvedTicket < bgDesiredAppliedGen ||
-                resolvedTicket < bgDesiredFastGen ||
-                resolvedTicket < resetFloorGen
+              resolvedTicket < holder.bgDesiredAppliedGen ||
+                resolvedTicket < holder.bgDesiredFastGen ||
+                resolvedTicket < holder.resetFloorGen
             ) {
               false
             } else {
-              bgDesiredAppliedGen = resolvedTicket
+              holder.bgDesiredAppliedGen = resolvedTicket
               true
             }
           }
         if (!accepted) return@withLock false
-        val opGen = synchronized(mirrorLock) { mirrorGeneration }
+        val opGen = synchronized(holder.mirrorLock) { holder.mirrorGeneration }
         val updatedPrefs =
-          context.gestureDataStore.edit { prefs ->
+          holder.dataStore.edit { prefs ->
             prefs[Keys.SCHEMA_VERSION] = CURRENT_SCHEMA_VERSION
             prefs[Keys.BACKGROUND_SERVICE_DESIRED] = desired
           }
@@ -680,28 +718,28 @@ class GesturePreferencesRepository(private val context: Context) {
 
   suspend fun resetDefaults() {
     withContext(Dispatchers.IO) {
-      dataStoreWriteMutex.withLock {
+      holder.dataStoreWriteMutex.withLock {
         val opGen =
-          synchronized(mirrorLock) {
-            val nextGen = ++mirrorGeneration
-            resetFloorGen = nextGen
-            calibAppliedGen = nextGen
-            wandModeAppliedGen = nextGen
-            wifiOnlyAppliedGen = nextGen
-            voiceEnabledAppliedGen = nextGen
-            voiceModeAppliedGen = nextGen
-            userStoppedAppliedGen = nextGen
-            bgDesiredAppliedGen = nextGen
-            calibFastGen = nextGen
-            wandModeFastGen = nextGen
-            wifiOnlyFastGen = nextGen
-            voiceEnabledFastGen = nextGen
-            voiceModeFastGen = nextGen
-            userStoppedFastGen = nextGen
-            bgDesiredFastGen = nextGen
+          synchronized(holder.mirrorLock) {
+            val nextGen = ++holder.mirrorGeneration
+            holder.resetFloorGen = nextGen
+            holder.calibAppliedGen = nextGen
+            holder.wandModeAppliedGen = nextGen
+            holder.wifiOnlyAppliedGen = nextGen
+            holder.voiceEnabledAppliedGen = nextGen
+            holder.voiceModeAppliedGen = nextGen
+            holder.userStoppedAppliedGen = nextGen
+            holder.bgDesiredAppliedGen = nextGen
+            holder.calibFastGen = nextGen
+            holder.wandModeFastGen = nextGen
+            holder.wifiOnlyFastGen = nextGen
+            holder.voiceEnabledFastGen = nextGen
+            holder.voiceModeFastGen = nextGen
+            holder.userStoppedFastGen = nextGen
+            holder.bgDesiredFastGen = nextGen
             nextGen
           }
-        context.gestureDataStore.edit { prefs -> prefs.clear() }
+        holder.dataStore.edit { prefs -> prefs.clear() }
         syncFastMirror(PersistedAppStateSnapshot(), expectedGen = opGen)
       }
     }

@@ -336,12 +336,19 @@ class ComprehensiveAuditTests {
     }
 
     HandModelManager.modelUrlsOverride = null
-    HandModelManager.ensureAutoDownloadStarted(context)
-    val deadline = System.currentTimeMillis() + 2000L
-    while (HandModelManager.state.value !is HandModelState.Error && System.currentTimeMillis() < deadline) {
-      Thread.sleep(25L)
+    try {
+      HandModelManager.ensureAutoDownloadStarted(context)
+      val deadline = System.currentTimeMillis() + 2000L
+      while (HandModelManager.state.value !is HandModelState.Error && System.currentTimeMillis() < deadline) {
+        Thread.sleep(25L)
+      }
+      assertTrue("Expected offline Error state, got ${HandModelManager.state.value}", HandModelManager.state.value is HandModelState.Error)
+    } finally {
+      HandModelManager.cancelPendingTransferIfActive(context)
+      HandModelManager.releaseNetworkCallbacks()
+      HandModelManager.modelUrlsOverride = null
+      HandModelManager.deleteLocalModel(context)
     }
-    assertTrue("Expected offline Error state, got ${HandModelManager.state.value}", HandModelManager.state.value is HandModelState.Error)
   }
 
   @Test

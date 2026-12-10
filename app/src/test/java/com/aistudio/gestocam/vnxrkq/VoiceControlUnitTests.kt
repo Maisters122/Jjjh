@@ -496,9 +496,9 @@ class VoiceControlUnitTests {
     }
     val zipBytes = baos.toByteArray()
 
-    val server = ServerSocket(0)
+    val server = ServerSocket(0).apply { soTimeout = 5000 }
     val serverThread =
-      thread(start = true) {
+      thread(start = true, isDaemon = true) {
         runCatching {
           server.accept().use { socket ->
             val reader = socket.getInputStream().bufferedReader()
@@ -919,6 +919,7 @@ class VoiceControlUnitTests {
   @Test
   fun coordinatorTryHandleInAppBackAndRuntimeVoiceErrorRecoveryWorkSafely() {
     val context = ApplicationProvider.getApplicationContext<Application>()
+    DetectorCoordinator.shutdown(context)
     HandModelManager.modelUrlsOverride = emptyList()
     VoiceModelManager.modelUrlsOverride = emptyList()
     DetectorCoordinator.ensureInitialized(context)
@@ -1002,9 +1003,9 @@ class VoiceControlUnitTests {
     val capturedRequests = java.util.Collections.synchronizedList(mutableListOf<String>())
     val observedProgress = java.util.Collections.synchronizedList(mutableListOf<Float>())
 
-    val server = ServerSocket(0)
+    val server = ServerSocket(0).apply { soTimeout = 5000 }
     val serverThread =
-      thread(start = true) {
+      thread(start = true, isDaemon = true) {
         repeat(2) { attempt ->
           runCatching {
             server.accept().use { socket ->
@@ -1120,9 +1121,9 @@ class VoiceControlUnitTests {
     assertTrue("refreshState must keep valid .dl.part for resume", validPart.exists())
     assertTrue("refreshState must keep valid .dl.part.meta for resume", validPartMeta.exists())
 
-    val server = ServerSocket(0)
+    val server = ServerSocket(0).apply { soTimeout = 5000 }
     val serverThread =
-      thread(start = true) {
+      thread(start = true, isDaemon = true) {
         // 3 attempts on /err500 + 1 attempt on /badsha + 1 attempt on /good
         repeat(5) {
           runCatching {

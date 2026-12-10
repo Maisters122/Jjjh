@@ -1053,9 +1053,9 @@ class GestoCamAuditFixesTest {
         zos.closeEntry()
       }
       val zipBytes = zipBaos.toByteArray()
-      val server = java.net.ServerSocket(0)
+      val server = java.net.ServerSocket(0).apply { soTimeout = 5000 }
       val serverThread =
-        kotlin.concurrent.thread(start = true) {
+        kotlin.concurrent.thread(start = true, isDaemon = true) {
           runCatching {
             server.accept().use { socket ->
               val reader = socket.getInputStream().bufferedReader()
@@ -1116,8 +1116,10 @@ class GestoCamAuditFixesTest {
             com.aistudio.gestocam.vnxrkq.vision.HandModelState.Ready,
         )
       } finally {
-        com.aistudio.gestocam.vnxrkq.vision.HandModelManager.setWifiOnlyPolicy(context, false)
+        com.aistudio.gestocam.vnxrkq.vision.HandModelManager.cancelPendingTransferIfActive(context)
+        com.aistudio.gestocam.vnxrkq.vision.HandModelManager.releaseNetworkCallbacks()
         com.aistudio.gestocam.vnxrkq.vision.HandModelManager.modelUrlsOverride = null
+        com.aistudio.gestocam.vnxrkq.vision.HandModelManager.setWifiOnlyPolicy(context, false)
         runCatching { server.close() }
         serverThread.join(1000L)
         com.aistudio.gestocam.vnxrkq.vision.HandModelManager.deleteLocalModel(context)
@@ -1232,9 +1234,9 @@ class GestoCamAuditFixesTest {
 
       // Server WITHOUT ETag/Last-Modified sends partial stream then disconnects; retry must NOT send Range
       val capturedRequestsNoTag = java.util.Collections.synchronizedList(mutableListOf<String>())
-      val serverNoTag = java.net.ServerSocket(0)
+      val serverNoTag = java.net.ServerSocket(0).apply { soTimeout = 5000 }
       val serverNoTagThread =
-        kotlin.concurrent.thread(start = true) {
+        kotlin.concurrent.thread(start = true, isDaemon = true) {
           repeat(2) { attempt ->
             runCatching {
               serverNoTag.accept().use { socket ->
@@ -1305,9 +1307,9 @@ class GestoCamAuditFixesTest {
 
       // Server WITH ETag resumes with Range + If-Range via 206 Partial Content
       val capturedRequestsWithTag = java.util.Collections.synchronizedList(mutableListOf<String>())
-      val serverWithTag = java.net.ServerSocket(0)
+      val serverWithTag = java.net.ServerSocket(0).apply { soTimeout = 5000 }
       val serverWithTagThread =
-        kotlin.concurrent.thread(start = true) {
+        kotlin.concurrent.thread(start = true, isDaemon = true) {
           repeat(2) { attempt ->
             runCatching {
               serverWithTag.accept().use { socket ->
@@ -1644,13 +1646,24 @@ class GestoCamAuditFixesTest {
       }
 
       // Fresh DataStore state: fast flags before first seed must still honor fast cache without marking SEEDED
-      val dsFile = java.io.File(context.applicationContext.filesDir, "datastore/gestocam_preferences.preferences_pb")
-      val fastPrefs = context.applicationContext.getSharedPreferences("gestocam_prefs_fast_cache", Context.MODE_PRIVATE)
+      val freshFilesDir =
+        java.io.File(context.cacheDir, "fresh_ds_${System.nanoTime()}").apply { mkdirs() }
+      val freshContext =
+        object : android.content.ContextWrapper(context) {
+          override fun getApplicationContext(): Context = this
+
+          override fun getFilesDir(): java.io.File = freshFilesDir
+        }
+      val freshRepo = GesturePreferencesRepository(freshContext)
+      val fastPrefs =
+        context.applicationContext.getSharedPreferences(
+          "gestocam_prefs_fast_cache",
+          Context.MODE_PRIVATE,
+        )
       try {
-        dsFile.delete()
         fastPrefs.edit().clear().commit()
-        repo.cacheUserStoppedDetectorFast(true)
-        val preSeed = repo.readSyncStartupSnapshotOrNull()
+        freshRepo.cacheUserStoppedDetectorFast(true)
+        val preSeed = freshRepo.readSyncStartupSnapshotOrNull()
         assertTrue(preSeed != null)
         assertTrue(preSeed!!.userStoppedDetector)
         assertFalse(fastPrefs.getBoolean("mirror_seeded", false))

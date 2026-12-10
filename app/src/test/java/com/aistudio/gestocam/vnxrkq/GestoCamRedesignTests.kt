@@ -185,9 +185,9 @@ class GestoCamRedesignTests {
     HandModelManager.deleteLocalModel(context)
 
     val zipBytes = buildAlignedStoredTaskBytes()
-    val server = ServerSocket(0)
+    val server = ServerSocket(0).apply { soTimeout = 5000 }
     val serverThread =
-      thread(start = true) {
+      thread(start = true, isDaemon = true) {
         runCatching {
           server.accept().use { socket ->
             val reader = socket.getInputStream().bufferedReader()
@@ -256,9 +256,9 @@ class GestoCamRedesignTests {
         orphanTmp.exists(),
       )
 
-      val server = ServerSocket(0)
+      val server = ServerSocket(0).apply { soTimeout = 5000 }
       val serverThread =
-        thread(start = true) {
+        thread(start = true, isDaemon = true) {
           runCatching {
             repeat(8) {
               server.accept().use { socket ->

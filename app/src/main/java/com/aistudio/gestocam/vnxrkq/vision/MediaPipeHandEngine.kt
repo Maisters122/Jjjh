@@ -17,6 +17,7 @@ import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarkerResult
 import java.util.ArrayDeque
 import java.util.LinkedHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.hypot
 
@@ -61,9 +62,9 @@ class MediaPipeHandEngine {
   @Volatile private var activeDelegate = Delegate.CPU
   @Volatile private var runtimeGpuFailurePending = false
   @Volatile private var runtimeCpuRecoveryPending = false
-  @Volatile private var cpuRecoveryAttempts = 0
-  @Volatile private var consecutiveCpuRuntimeErrors = 0
-  @Volatile private var consecutiveSlowGpuFrames = 0
+  private val cpuRecoveryAttempts = AtomicInteger(0)
+  private val consecutiveCpuRuntimeErrors = AtomicInteger(0)
+  private val consecutiveSlowGpuFrames = AtomicInteger(0)
   @Volatile private var lastInferenceLatencyMs = 0f
   @Volatile private var ewmaInferenceMs = 0f
   @Volatile private var framesSinceInit = 0
@@ -297,8 +298,8 @@ class MediaPipeHandEngine {
       activeDelegate = chosenDelegate
       runtimeGpuFailurePending = false
       runtimeCpuRecoveryPending = false
-      consecutiveCpuRuntimeErrors = 0
-      consecutiveSlowGpuFrames = 0
+      consecutiveCpuRuntimeErrors.set(0)
+      consecutiveSlowGpuFrames.set(0)
       framesSinceInit = 0
       ewmaInferenceMs = 0f
       loadedNumHands = requestedHands
@@ -364,13 +365,16 @@ class MediaPipeHandEngine {
         forceCpuDelegate = true
         runtimeGpuFailurePending = true
       } else {
-        consecutiveCpuRuntimeErrors += 1
-        if (
-          consecutiveCpuRuntimeErrors >= CPU_RUNTIME_ERROR_THRESHOLD &&
-            cpuRecoveryAttempts < MAX_CPU_RECOVERY_ATTEMPTS
-        ) {
-          runtimeCpuRecoveryPending = true
-          cpuRecoveryAttempts += 1
+        val cpuErrs = consecutiveCpuRuntimeErrors.incrementAndGet()
+        if (cpuErrs >= CPU_RUNTIME_ERROR_THRESHOLD) {
+          while (true) {
+            val attempts = cpuRecoveryAttempts.get()
+            if (attempts >= MAX_CPU_RECOVERY_ATTEMPTS) break
+            if (cpuRecoveryAttempts.compareAndSet(attempts, attempts + 1)) {
+              runtimeCpuRecoveryPending = true
+              break
+            }
+          }
         }
       }
     }
@@ -446,7 +450,7 @@ class MediaPipeHandEngine {
         ) {
           runtimeGpuFailurePending = false
           runtimeCpuRecoveryPending = false
-          consecutiveCpuRuntimeErrors = 0
+          consecutiveCpuRuntimeErrors.set(0)
           detachedForReinit = closeDetectorOnlyLocked(drainedOnReinit)
           reinitCtx = contextForReinit.applicationContext
           reinitHands = desiredNumHands
@@ -573,12 +577,11 @@ class MediaPipeHandEngine {
       ewmaInferenceMs = if (ewmaInferenceMs <= 0f) latencyMs else ewmaInferenceMs * 0.8f + latencyMs * 0.2f
       framesSinceInit++
       completedInferenceSeq.incrementAndGet()
-      consecutiveCpuRuntimeErrors = 0
-      cpuRecoveryAttempts = 0
+      consecutiveCpuRuntimeErrors.set(0)
+      cpuRecoveryAttempts.set(0)
       if (activeDelegate == Delegate.GPU && !forceCpuDelegate && !closed && !closing.get()) {
         if (latencyMs > SLOW_GPU_THRESHOLD_MS) {
-          val slowCount = consecutiveSlowGpuFrames + 1
-          consecutiveSlowGpuFrames = slowCount
+          val slowCount = consecutiveSlowGpuFrames.incrementAndGet()
           if (slowCount >= SLOW_GPU_CONSECUTIVE_LIMIT) {
             Log.w(
               TAG,
@@ -586,13 +589,13 @@ class MediaPipeHandEngine {
             )
             forceCpuDelegate = true
             runtimeGpuFailurePending = true
-            consecutiveSlowGpuFrames = 0
+            consecutiveSlowGpuFrames.set(0)
           }
         } else {
-          consecutiveSlowGpuFrames = 0
+          consecutiveSlowGpuFrames.set(0)
         }
       } else {
-        consecutiveSlowGpuFrames = 0
+        consecutiveSlowGpuFrames.set(0)
       }
       matchedReq.notifyImageReleasedOnce()
       pendingToFlush.forEach { it.notifyImageReleasedOnce() }
@@ -882,7 +885,7 @@ class MediaPipeHandEngine {
   internal fun hasRuntimeCpuRecoveryPendingForTest(): Boolean = runtimeCpuRecoveryPending
 
   @VisibleForTesting
-  internal fun cpuRecoveryAttemptsForTest(): Int = cpuRecoveryAttempts
+  internal fun cpuRecoveryAttemptsForTest(): Int = cpuRecoveryAttempts.get()
 
   @VisibleForTesting
   internal fun isCpuDelegateForcedForTest(): Boolean = forceCpuDelegate
